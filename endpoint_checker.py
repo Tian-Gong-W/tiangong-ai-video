@@ -44,12 +44,13 @@ TEXT_HINTS = ("text/", "json", "xml", "javascript", "x-www-form-urlencoded")
 DEFAULT_MAX_BODY = 8192
 PREVIEW_CHARS = 300
 
-CATEGORY_ORDER = ("business", "auth", "admin", "cms", "other")
+CATEGORY_ORDER = ("business", "auth", "system", "cms", "internal", "other")
 CATEGORY_LABELS = {
     "business": "业务接口",
     "auth": "认证登录",
-    "admin": "后台/监控",
+    "system": "系统支撑",
     "cms": "遗留CMS",
+    "internal": "内部后台",
     "other": "其他",
 }
 PLATFORM_ORDER = ("h5", "wechat-applet", "pc-web-cms", "shared-gateway")
@@ -147,10 +148,12 @@ def guess_category(endpoint: str) -> str:
         return "auth"
     if first == "api" and second in {"login", "register", "certification"}:
         return "auth"
+    if first == "api" and second in {"system", "log", "cos", "customerservice"}:
+        return "system"
     if first == "api" and second == "ccm":
-        return "admin"
+        return "internal"
     if first in {"admin", "data", "monitor", "web_monitor", "n"}:
-        return "admin"
+        return "internal"
     if first in {"news", "plus", "include"}:
         return "cms"
     if first == "api":
@@ -352,12 +355,15 @@ def make_parser() -> argparse.ArgumentParser:
                         help="附加请求头，可重复；例如 --header 'User-Agent: Mozilla/5.0 (iPhone)' 模拟某端")
     parser.add_argument("--no-body", action="store_true",
                         help="只取响应头，不读取响应体（回到原行为）")
+    parser.add_argument("--no-internal", action="store_true",
+                        help="不列出、不检查“内部后台”分类的端点（/api/ccm、/admin、/monitor 等）")
     parser.add_argument("--include-risky", action="store_true",
                         help="不跳过 SKIP_SEGMENTS 中的高风险路径（仅在你完全了解副作用时使用）")
     return parser
 
 
-def print_inventory(endpoints: list[str], output: str | None) -> int:
+def print_inventory(endpoints: list[str], output: str | None,
+                    drop_internal: bool = False) -> int:
     rows = []
     for ep in dict.fromkeys(endpoints):
         try:
@@ -366,6 +372,10 @@ def print_inventory(endpoints: list[str], output: str | None) -> int:
                          "platform_hint": guess_platform(ep)})
         except ValueError as exc:
             logging.warning("跳过无效端点：%s", exc)
+    if drop_internal:
+        kept = [row for row in rows if row["category"] != "internal"]
+        logging.info("已按 --no-internal 排除 %d 个内部后台端点。", len(rows) - len(kept))
+        rows = kept
     by_category: dict[str, list[str]] = {}
     for row in rows:
         by_category.setdefault(row["category"], []).append(row["endpoint"])
@@ -400,7 +410,7 @@ def main() -> int:
             logging.error("请先在本地生成端点清单文件（.json 数组或每行一个的 .txt），或用 --endpoints-file 指定路径；")
             logging.error("若清单原本内置在旧版本脚本中，可执行：git show <旧提交>:endpoint_checker.py 提取后转存")
             return 2
-        return print_inventory(file_endpoints, args.output)
+        return print_inventory(file_endpoints, args.output, drop_internal=args.no_internal)
     if not args.base_url:
         parser.error("--list-categories 之外的模式必须提供 --base-url")
     if not args.confirm_authorized:
@@ -446,6 +456,11 @@ def main() -> int:
     else:
         skipped = [p for p in endpoints if should_skip(p)]
         active = [p for p in endpoints if not should_skip(p)]
+    if args.no_internal:
+        internal = [p for p in active if guess_category(p) == "internal"]
+        active = [p for p in active if guess_category(p) != "internal"]
+        skipped.extend(internal)
+        logging.info("--no-internal：排除 %d 个内部后台端点。", len(internal))
 
     if not active:
         logging.error("安全过滤后没有可请求的端点（可用 --include-risky 覆盖）。")
